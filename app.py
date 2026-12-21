@@ -148,8 +148,10 @@ def fetch_json(url, params):
 def cached(key, ttl, make):
     """Use PostgreSQL/SQLite cache across worker restarts; keep memory cache as a fallback."""
     now = time.time()
+    # Existing callers use both strings and tuples; DB cache keys must always be text.
+    cache_id = json.dumps(key, sort_keys=True, default=str)
     try:
-        row = run("SELECT created_at, payload FROM weather_cache WHERE cache_key=?", (key,), fetch="one")
+        row = run("SELECT created_at, payload FROM weather_cache WHERE cache_key=?", (cache_id,), fetch="one")
         if row and now - float(row["created_at"]) < ttl:
             value = json.loads(row["payload"])
             CACHE[key] = (float(row["created_at"]), value)
@@ -161,7 +163,7 @@ def cached(key, ttl, make):
     val = make()
     try:
         run("INSERT INTO weather_cache(cache_key,created_at,payload) VALUES(?,?,?) ON CONFLICT(cache_key) DO UPDATE SET created_at=excluded.created_at,payload=excluded.payload",
-            (key, now, json.dumps(val)))
+            (cache_id, now, json.dumps(val)))
     except Exception as e:
         app.logger.warning("Persistent weather cache unavailable: %s", type(e).__name__)
     if len(CACHE) > 500: CACHE.clear()
