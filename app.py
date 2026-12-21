@@ -211,11 +211,26 @@ def met_norway_forecast(lat, lon):
 
 def geocode(place):
     def make():
-        r = fetch_json("https://geocoding-api.open-meteo.com/v1/search", {"name": place, "count": 1})
-        if not r.get("results"): return None
-        x = r["results"][0]
-        return x["latitude"], x["longitude"], f'{x["name"]}, {x.get("admin1", "")}'
-    return cached(("geo", place.lower()), 86400, make)
+        try:
+            r = fetch_json("https://geocoding-api.open-meteo.com/v1/search", {"name": place, "count": 1})
+            if r.get("results"):
+                x = r["results"][0]
+                return x["latitude"], x["longitude"], f'{x["name"]}, {x.get("admin1", "")}'
+            return None
+        except Upstream as primary_error:
+            app.logger.warning("Open-Meteo geocoding unavailable; trying Nominatim: %s", primary_error)
+            try:
+                r = requests.get("https://nominatim.openstreetmap.org/search",
+                    params={"q": place, "format": "jsonv2", "limit": 1},
+                    headers={"User-Agent": "AgriRove/1.0 (https://github.com/akashrajbj2026/Agri-rover)"}, timeout=15)
+                r.raise_for_status()
+                results = r.json()
+                if not results: return None
+                x = results[0]
+                return float(x["lat"]), float(x["lon"]), x.get("display_name", place)
+            except (requests.RequestException, ValueError, KeyError, TypeError) as fallback_error:
+                raise Upstream(f"Open-Meteo geocoding: {primary_error}; Nominatim fallback: {type(fallback_error).__name__}")
+    return cached("geo:" + place.lower(), 86400, make)
 
 def day_rh(hourly, i):
     """Average relative humidity (%) of day i from the 24 hourly values; None if the API did not send them."""
