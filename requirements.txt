@@ -1,0 +1,7 @@
+flask
+requests
+scikit-learn
+pandas
+joblib
+gunicorn
+psycopg[binary]

@@ -1,0 +1,24 @@
+# Render Blueprint: creates the web service + free Postgres database in one go.
+databases:
+  - name: agrirove-db
+    plan: free
+    databaseName: agrirove
+    user: agrirove
+
+services:
+  - type: web
+    name: agrirove
+    runtime: python
+    plan: free
+    buildCommand: pip install -r requirements.txt && python train_model.py crop_data.csv
+    startCommand: gunicorn app:app --workers 1 --threads 4 --timeout 60 --bind 0.0.0.0:$PORT
+    healthCheckPath: /healthz
+    envVars:
+      - key: PYTHON_VERSION
+        value: 3.12.3
+      - key: ROVER_KEY
+        generateValue: true
+      - key: DATABASE_URL
+        fromDatabase:
+          name: agrirove-db
+          property: connectionString

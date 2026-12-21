@@ -1,0 +1,140 @@
+<!DOCTYPE html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>AgriRove</title>
+<link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600&display=swap" rel="stylesheet">
+<style>
+*{box-sizing:border-box}
+body{margin:0;min-height:100vh;font-family:'Inter',system-ui,'Segoe UI',Arial,sans-serif;color:#fff;font-size:16px;
+ background:linear-gradient(#8b5252 20%,#251616 67%) fixed #251616;display:flex;flex-direction:column}
+main{flex:1;max-width:900px;width:100%;margin:auto;padding:32px 24px 16px}
+h1{font-weight:600;letter-spacing:-.01em;font-size:clamp(22px,3vw,30px);color:#f7e5e5;margin:0 0 22px}
+label{display:block;font-size:17px;margin:16px 0 8px}
+input,select{font-family:inherit;font-size:16px;background:#f7e5e5;color:#333;border:0;border-radius:30px;padding:12px 20px;width:100%;max-width:380px}
+input::placeholder{color:#868383}
+.grid{display:flex;flex-wrap:wrap;gap:6px 50px}.grid>div{flex:1 1 220px}
+.btn{font-family:inherit;background:#2b7a2f;color:#fff;border:0;border-radius:24px;font-size:16px;padding:12px 28px;cursor:pointer;margin-top:24px}
+.btn:hover{background:#34923a}.bar{display:flex;justify-content:flex-end;gap:12px;flex-wrap:wrap}.back{background:#5a3a3a}
+.step{display:none}.step.on{display:block}
+.msg{font-size:clamp(18px,2.4vw,24px);margin:22px 0 12px}.yes{color:#ff9d8f}.no{color:#9be29f}
+.card{background:rgba(247,229,229,.12);border:1px solid rgba(247,229,229,.3);border-radius:16px;padding:12px 18px;margin:10px 0;font-size:15px;line-height:1.5}
+.card b{font-size:17px}.tag{display:inline-block;background:#f7e5e5;color:#333;border-radius:16px;padding:2px 10px;font-size:13px;margin:4px 4px 0 0}
+details{margin:10px 0}summary{cursor:pointer;font-size:15px;font-weight:500;color:#e8ec55}
+table{width:100%;border-collapse:collapse;font-size:13px;margin-top:8px}td,th{padding:5px;border-bottom:1px solid rgba(255,255,255,.2);text-align:left;font-weight:400}
+.dots{display:flex;justify-content:center;gap:22px;padding:18px}.dots i{width:22px;height:22px;border-radius:50%;background:#d9d9d9}.dots i.on{background:#e8ec55}
+.err{color:#ffb4a8;font-size:15px;min-height:20px;margin-top:10px}.sm{font-size:13px;opacity:.8}
+</style></head><body><main>
+
+<div class="step on" id="s0"><h1>Readings from the sensors :</h1>
+ <div class="grid"><div><label>Moisture value (0–100 %):</label><input id="mo" type="number" step="0.1" min="0" max="100" placeholder="enter your value"></div>
+ <div><label>pH value (0–14):</label><input id="ph" type="number" step="0.1" min="0" max="14" placeholder="enter your value"></div></div>
+ <div class="grid"><div><label>N value (0–1500):</label><input id="n" type="number" min="0" max="1500" placeholder="enter your value"></div>
+ <div><label>P value (0–300):</label><input id="p" type="number" min="0" max="300" placeholder="enter your value"></div>
+ <div><label>K value (0–1500):</label><input id="k" type="number" min="0" max="1500" placeholder="enter your value"></div></div>
+ <details class="card" id="kit"><summary>Read N, P, K or pH from a test-kit photo (beta)</summary>
+ <p class="sm">1) Choose what to read. 2) Upload one photo showing the kit's colour chart <b>and</b> your tube, in even daylight. 3) Tap each chart colour when asked, then tap your sample. The photo stays in your browser.</p>
+ <select id="kw"><option value="n">Nitrogen (N)</option><option value="p">Phosphorus (P)</option><option value="k">Potassium (K)</option><option value="ph">pH</option></select>
+ <input type="file" id="kf" accept="image/*" style="margin-top:8px">
+ <div id="kmsg" class="sm" style="margin:8px 0"></div>
+ <canvas id="kc" style="max-width:100%;cursor:crosshair;display:none;border-radius:10px"></canvas></details>
+ <p class="sm">Moisture and pH fill in from the rover when available. N, P, K come from your soil test kit (kg/ha).</p>
+ <div class="err" id="e0"></div>
+ <div class="bar"><button class="btn" onclick="saveReadings()">Click to move next</button></div></div>
+
+<div class="step" id="s1"><h1>Irrigation advisory:</h1>
+ <label>Enter your place (Village/Town):</label><input id="place" maxlength="80" placeholder="eg: Vellore" style="max-width:100%">
+ <div class="err" id="e1"></div><div id="irOut"></div>
+ <div class="bar"><button class="btn back" onclick="go(0)">Back</button><button class="btn" onclick="irrig()">Check irrigation</button><button class="btn" onclick="go(2)">Next</button></div></div>
+
+<div class="step" id="s2"><h1>Area</h1>
+ <input id="area" maxlength="80" placeholder="eg: Salem" style="max-width:520px">
+ <label>Seasons:</label><select id="season"><option>Kharif</option><option>Zaid</option><option>Rabi</option></select>
+ <label>Water availability:</label><select id="water"><option value="0">Low</option><option value="1" selected>Medium</option><option value="2">High</option></select>
+ <div class="err" id="e2"></div>
+ <div class="bar"><button class="btn back" onclick="go(1)">Back</button><button class="btn" onclick="crops()">Crops</button></div></div>
+
+<div class="step" id="s3"><h1>Suggested crops</h1><div id="crOut"></div>
+ <div class="bar"><button class="btn back" onclick="go(2)">Back</button><button class="btn" onclick="go(4)">Click to move next</button></div></div>
+
+<div class="step" id="s4"><h1>Farming Method to choose</h1>
+ <div class="grid">
+ <div><label>Land size (0.1–10000 acres)</label><input id="acres" type="number" value="1" step="0.1" min="0.1" max="10000"></div>
+ <div><label>Water source</label><select id="src"><option value="rainfed">Rain only</option><option value="borewell" selected>Borewell/well</option><option value="canal">Canal/tank</option></select></div>
+ <div><label>Budget</label><select id="bud"><option value="low">Low</option><option value="medium" selected>Medium</option><option value="high">High</option></select></div>
+ <div><label>Soil texture</label><select id="tex"><option value="sandy">Sandy</option><option value="loam" selected>Loam</option><option value="clay">Clay</option></select></div>
+ <div><label>Labour available</label><select id="lab"><option value="low">Low</option><option value="high" selected>High</option></select></div>
+ <div><label>Can you rotate crops?</label><select id="rot"><option>yes</option><option>no</option></select></div></div>
+ <div class="err" id="e4"></div><div id="meOut"></div>
+ <div class="bar"><button class="btn back" onclick="go(3)">Back</button><button class="btn" onclick="method()">Suggest farming method</button></div></div>
+
+</main><div class="dots"><i class="on"></i><i></i><i></i><i></i><i></i></div>
+<script>
+const $=id=>document.getElementById(id);
+const esc=s=>String(s).replace(/[&<>"']/g,c=>({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c]));
+const api=(u,b)=>fetch(u,b?{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify(b)}:{}).then(r=>r.json()).catch(()=>({error:"Cannot reach the server"}));
+function go(i){document.querySelectorAll(".step").forEach((s,j)=>s.classList.toggle("on",i==j));
+ document.querySelectorAll(".dots i").forEach((d,j)=>d.classList.toggle("on",i==j));scrollTo(0,0)}
+const RANGE={mo:["Moisture",0,100],ph:["pH",0,14],n:["N",0,1500],p:["P",0,300],k:["K",0,1500]};
+function check(){for(const [id,[nm,lo,hi]] of Object.entries(RANGE)){const v=$(id).value;
+ if(v==="")return nm+" is required.";if(isNaN(+v)||+v<lo||+v>hi)return `${nm} must be between ${lo} and ${hi}.`}return ""}
+(async()=>{const r=await api("/api/readings");if(r[0]){$("mo").value=r[0].moisture;$("ph").value=r[0].ph}
+ const t=await api("/api/soil-test");if(t&&!t.error){$("n").value=t.n;$("p").value=t.p;$("k").value=t.k}})();
+async function saveReadings(){const e=check();$("e0").textContent=e;if(e)return;
+ const a=await api("/api/manual-reading",{moisture:+$("mo").value,ph:+$("ph").value});
+ const b=await api("/api/soil-test",{n:+$("n").value,p:+$("p").value,k:+$("k").value});
+ const err=a.error||b.error;if(err){$("e0").textContent=err;return}go(1)}
+const PLACE=/^[\p{L}\p{M}\s.,'-]{2,80}$/u;
+async function irrig(){const place=$("place").value.trim();$("e1").textContent="";
+ if(!PLACE.test(place)){$("e1").textContent="Enter a valid place name (letters only).";return}
+ $("irOut").innerHTML='<div class="msg">Doing weather forecast....</div>';
+ let r;
+ r=await api("/api/irrigation?place="+encodeURIComponent(place));
+ if(r.error){$("irOut").innerHTML="";$("e1").textContent=r.error;return}
+ const yes=r.decision==="IRRIGATE",D=r.days;
+ const rain=D.reduce((a,d)=>a+d.rain,0),et=D.reduce((a,d)=>a+d.et0,0),end=D[D.length-1].projected;
+ $("irOut").innerHTML=`<div class="msg ${yes?"yes":"no"}">${yes?"Irrigation is necessary for the field":"Irrigation is not necessary for the field."}</div>
+ <div class="card"><b>${esc(r.decision)}</b> · ${esc(r.reason)}</div>
+ <div class="card">Your soil moisture now: <b>${r.moisture}%</b>. Over the next ${D.length} days in ${esc(r.place)}: expected rain <b>${rain.toFixed(1)} mm</b>, water lost to evaporation and plants <b>${et.toFixed(1)} mm</b>, so soil moisture is projected to be about <b>${end}%</b> on the last day.</div>
+ <details><summary>For more details.</summary><table><tr><th>Date</th><th>Rain mm</th><th>Rain %</th><th>ET₀ mm</th><th>Max °C</th><th>Soil moisture %</th></tr>
+ ${D.map(d=>`<tr><td>${esc(d.date)}</td><td>${d.rain}</td><td>${d.prob}</td><td>${d.et0.toFixed(1)}</td><td>${d.tmax}</td><td>${d.projected}</td></tr>`).join("")}</table></details>`}
+const KS={n:{L:["Low","Medium","High"],V:[140,420,700]},p:{L:["Low","Medium","High"],V:[5,17,35]},k:{L:["Low","Medium","High"],V:[55,195,350]},ph:{L:["pH 4","pH 5","pH 6","pH 7","pH 8"],V:[4,5,6,7,8]}};
+let kst=null;
+function lab(c){const f=v=>{v/=255;return v>.04045?Math.pow((v+.055)/1.055,2.4):v/12.92},[r,g,b]=c.map(f),
+ X=(.4124*r+.3576*g+.1805*b)/.95047,Y=.2126*r+.7152*g+.0722*b,Z=(.0193*r+.1192*g+.9505*b)/1.08883,t=v=>v>.008856?Math.cbrt(v):7.787*v+16/116;
+ return [116*t(Y)-16,500*(t(X)-t(Y)),200*(t(Y)-t(Z))]}
+function kmsg(){const S=KS[kst.w];$("kmsg").textContent=kst.ref.length<S.L.length?`Tap the chart colour for "${S.L[kst.ref.length]}" (${kst.ref.length+1}/${S.L.length})`:"Now tap the colour of YOUR sample tube."}
+$("kf").onchange=e=>{const f=e.target.files[0];if(!f)return;
+ if(!f.type.startsWith("image/")||f.size>8e6){$("kmsg").textContent="Choose an image under 8 MB.";return}
+ const im=new Image();im.onload=()=>{const c=$("kc"),s=Math.min(1,700/im.width);c.width=im.width*s;c.height=im.height*s;c.style.display="block";
+  c.getContext("2d").drawImage(im,0,0,c.width,c.height);URL.revokeObjectURL(im.src);kst={w:$("kw").value,ref:[]};kmsg()};im.src=URL.createObjectURL(f)};
+$("kc").onclick=e=>{if(!kst)return;const c=$("kc"),r=c.getBoundingClientRect(),S=KS[kst.w],
+ x=Math.min(Math.max(0,(e.clientX-r.left)*c.width/r.width-6),c.width-12),y=Math.min(Math.max(0,(e.clientY-r.top)*c.height/r.height-6),c.height-12),
+ d=c.getContext("2d").getImageData(x,y,12,12).data;let R=0,G=0,B=0;const n=d.length/4;for(let i=0;i<d.length;i+=4){R+=d[i];G+=d[i+1];B+=d[i+2]}
+ const col=[R/n,G/n,B/n];
+ if(kst.ref.length<S.L.length){kst.ref.push(col);kmsg();return}
+ const L=lab(col),ds=kst.ref.map(q=>{const m=lab(q);return Math.hypot(L[0]-m[0],L[1]-m[1],L[2]-m[2])}),i=ds.indexOf(Math.min(...ds));
+ $(kst.w).value=S.V[i];
+ $("kmsg").textContent=`Estimated ${kst.w.toUpperCase()}: ${S.L[i]} (filled ${S.V[i]}). Please verify against your kit's chart.`+(ds[i]>25?" The sample colour is far from every chart colour: retake in even lighting.":"");kst=null};
+const soil=()=>({ph:+$("ph").value,n:+$("n").value,p:+$("p").value,k:+$("k").value});
+async function crops(){const a=$("area").value.trim();$("e2").textContent="";
+ if(a&&!PLACE.test(a)){$("e2").textContent="Enter a valid area name.";return}
+ $("e2").textContent="Reading the weather and running the AI model…";
+ const r=await api("/api/crops",{...soil(),area:a,season:$("season").value,water:$("water").value});
+ $("e2").textContent="";if(r.error){$("e2").textContent=r.error;return}go(3);
+ const o=r.outlook,m=r.ml;
+ let h=`<div class="card">Soil fertility: N ${esc(r.levels.N)}, P ${esc(r.levels.P)}, K ${esc(r.levels.K)} · pH ${esc($("ph").value)}${r.amendments.map(x=>`<br><span class="err">${esc(x)}</span>`).join("")}</div>`;
+ if(o)h+=`<div class="card"><b>Soil moisture and weather outlook</b><br>Moisture now ${o.moisture}%${o.trend!=null?` · trend ${o.trend>0?"+":""}${o.trend}% per day (last 7 days)`:""}${o.min_proj!=null?` · forecast: ${o.min_proj}% at the driest point in the next 10 days${o.stress?' <span class="err">- soil is likely to dry out, so low-water crops are safer</span>':""}`:""}</div>`;
+ if(m&&m.crops)h+=`<div class="card"><b>AI model (Random Forest)</b> · inputs for ${esc(m.place)}: ${m.inputs.temp} °C, ${m.inputs.humidity}% humidity, ${m.inputs.rain} mm rain per month<br>${m.crops.map(c=>`<span class="tag">${esc(c.crop)} ${c.final}%${c.water!=null&&c.factor<0.95?` (water ${c.water}%)`:""}</span>`).join("")}
+  <p class="sm">Score = AI confidence (soil chemistry + climate) adjusted by a 10-day water check: your soil moisture, the forecast rain and evaporation, the crop's water need and your water availability.</p>
+  <details><summary>Why did the AI suggest these?</summary><p class="sm">Each factor adds (▲) or removes (▼) points of the model's confidence in that crop, compared with an average case. These are SHAP values. They show how the model reasoned, not a guarantee.</p>
+  ${m.crops.filter(c=>c.why).map(c=>`<p><b>${esc(c.crop)} (AI ${c.prob}%)</b><br>${c.why.map(w=>`<span class="tag">${w.points>=0?"▲":"▼"} ${esc(w.factor)}: ${esc(w.value)} (${w.points>0?"+":""}${w.points})</span>`).join("")}</p>`).join("")}</details></div>`;
+ else h+=`<div class="card sm">${m&&m.error?esc(m.error):r.ml_available?"":"AI model not installed yet (run train_model.py). Showing rule-based results only."}</div>`;
+ h+=r.crops.map((c,i)=>{const f=c.fert;return `<div class="card"><b>${i+1}. ${esc(c.crop)}</b> <span class="tag">${c.score}/100</span><br>${c.notes.length?c.notes.map(n=>`<span class="tag">${esc(n)}</span>`).join(""):'<span class="tag">Good fit, no changes needed</span>'}
+  ${f?`<details><summary>Fertiliser amounts</summary><p class="sm">Nutrients: <b>${f.N} kg N, ${f.P2O5} kg P2O5, ${f.K2O} kg K2O per hectare</b> (adjusted to your soil test).<br>
+  Per acre: <b>urea ${f.per_acre.urea} kg, DAP ${f.per_acre.dap} kg, MOP ${f.per_acre.mop} kg</b> (per hectare: ${f.per_ha.urea} / ${f.per_ha.dap} / ${f.per_ha.mop} kg).<br>
+  Usual split: all DAP and MOP at sowing; urea in 2-3 parts. Typical doses, so confirm with your local agriculture office.</p></details>`:""}</div>`}).join("");
+ $("crOut").innerHTML=h}
+async function method(){const a=+$("acres").value;$("e4").textContent="";
+ if(!(a>=0.1&&a<=10000)){$("e4").textContent="Land size must be between 0.1 and 10000 acres.";return}
+ const r=await api("/api/method",{...soil(),acres:a,water_source:$("src").value,budget:$("bud").value,texture:$("tex").value,labour:$("lab").value,rotation:$("rot").value});
+ if(r.error){$("e4").textContent=r.error;return}
+ $("meOut").innerHTML=r.methods.map(m=>`<div class="card"><b>${esc(m.name)}</b><br>${esc(m.why)}</div>`).join("")}
+</script></body></html>
