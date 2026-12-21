@@ -1,4 +1,4 @@
-import os, time, hmac, math, itertools, sqlite3, requests
+import os, time, hmac, math, itertools, sqlite3, requests, json
 from collections import defaultdict, deque
 from datetime import date, datetime, timedelta, timezone
 from flask import Flask, request, jsonify, send_from_directory
@@ -83,6 +83,7 @@ FL = "DOUBLE PRECISION" if PG else "REAL"
 TS = "TEXT DEFAULT (to_char(now() AT TIME ZONE 'UTC','YYYY-MM-DD HH24:MI:SS'))" if PG else "TEXT DEFAULT CURRENT_TIMESTAMP"
 run(f"CREATE TABLE IF NOT EXISTS readings(id {ID}, ts {TS}, moisture {FL}, ph {FL}, label TEXT)")
 run(f"CREATE TABLE IF NOT EXISTS soil_tests(id {ID}, ts {TS}, n {FL}, p {FL}, k {FL})")
+run("CREATE TABLE IF NOT EXISTS weather_cache(cache_key TEXT PRIMARY KEY, created_at DOUBLE PRECISION NOT NULL, payload TEXT NOT NULL)")
 
 # ---------- rover + manual data ----------
 def save_reading(m, ph, label):
@@ -123,35 +124,115 @@ CACHE = {}                                          # key -> (time, value): fewe
 HEADERS = {"User-Agent": "AgriRove/1.0 (college project)"}
 
 def fetch_json(url, params):
-    """GET with 3 tries. Open-Meteo rate-limits shared cloud IPs (HTTP 429), so wait and retry."""
+    """GET weather data. Quota/429 errors are not retried; transient failures get at most 2 retries."""
     last = "no answer"
     for attempt in range(3):
         try:
             r = requests.get(url, params=params, headers=HEADERS, timeout=15)
             try: j = r.json()
             except ValueError: j = {}
+            reason = (j.get("reason") or j.get("message")) if isinstance(j, dict) else None
             if r.status_code == 200 and not (isinstance(j, dict) and j.get("error")): return j
-            last = (j.get("reason") if isinstance(j, dict) else None) or f"HTTP {r.status_code}"
+            last = reason or f"HTTP {r.status_code}"
+            quota = r.status_code == 429 or any(x in str(last).lower() for x in ("daily api request limit", "quota", "rate limit"))
+            app.logger.warning("Weather provider failed: %s (%s)", last, url)
+            if quota: raise Upstream(str(last))
+            if r.status_code < 500 and r.status_code != 408: raise Upstream(str(last))
+        except Upstream:
+            raise
         except requests.RequestException as e:
             last = type(e).__name__
-        app.logger.warning("Open-Meteo attempt %d failed: %s (%s)", attempt + 1, last, url)
-        time.sleep(1.5 * (attempt + 1))
+        if attempt < 2: time.sleep(1.0 * (attempt + 1))
     raise Upstream(last)
 
 def cached(key, ttl, make):
+    """Use PostgreSQL/SQLite cache across worker restarts; keep memory cache as a fallback."""
+    now = time.time()
+    # Existing callers use both strings and tuples; DB cache keys must always be text.
+    cache_id = json.dumps(key, sort_keys=True, default=str)
+    try:
+        row = run("SELECT created_at, payload FROM weather_cache WHERE cache_key=?", (cache_id,), fetch="one")
+        if row and now - float(row["created_at"]) < ttl:
+            value = json.loads(row["payload"])
+            CACHE[key] = (float(row["created_at"]), value)
+            return value
+    except Exception:
+        pass
     hit = CACHE.get(key)
-    if hit and time.time() - hit[0] < ttl: return hit[1]
+    if hit and now - hit[0] < ttl: return hit[1]
     val = make()
+    try:
+        run("INSERT INTO weather_cache(cache_key,created_at,payload) VALUES(?,?,?) ON CONFLICT(cache_key) DO UPDATE SET created_at=excluded.created_at,payload=excluded.payload",
+            (cache_id, now, json.dumps(val)))
+    except Exception as e:
+        app.logger.warning("Persistent weather cache unavailable: %s", type(e).__name__)
     if len(CACHE) > 500: CACHE.clear()
-    CACHE[key] = (time.time(), val); return val
+    CACHE[key] = (now, val)
+    return val
+
+def hargreaves_et0(lat, day, tmin, tmax):
+    """Approximate daily reference ET0 (mm/day) using Hargreaves-Samani; not measured FAO Penman-Monteith ET0."""
+    j = day.timetuple().tm_yday
+    phi = math.radians(lat)
+    dr = 1 + 0.033 * math.cos(2 * math.pi * j / 365)
+    delta = 0.409 * math.sin(2 * math.pi * j / 365 - 1.39)
+    ws = math.acos(max(-1.0, min(1.0, -math.tan(phi) * math.tan(delta))))
+    ra = (24 * 60 / math.pi) * 0.0820 * dr * (ws * math.sin(phi) * math.sin(delta) + math.cos(phi) * math.cos(delta) * math.sin(ws))
+    return max(0.0, 0.0023 * (0.5 * (tmax + tmin) + 17.8) * math.sqrt(max(0.0, tmax - tmin)) * ra)
+
+def met_norway_forecast(lat, lon):
+    """Free MET Norway fallback. Returns up to 9 daily forecast days; ET0 is Hargreaves-estimated."""
+    url = "https://api.met.no/weatherapi/locationforecast/2.0/compact"
+    r = requests.get(url, params={"lat": lat, "lon": lon},
+                     headers={"User-Agent": "AgriRove/1.0 (https://github.com/akashrajbj2026/Agri-rover)"}, timeout=20)
+    if r.status_code != 200: raise Upstream(f"MET Norway HTTP {r.status_code}")
+    try: points = r.json()["properties"]["timeseries"]
+    except (ValueError, KeyError, TypeError): raise Upstream("MET Norway returned an unexpected reply")
+    grouped = {}
+    for point in points:
+        try:
+            dt = datetime.fromisoformat(point["time"].replace("Z", "+00:00"))
+            data = point["data"]; instant = data["instant"]["details"]; day = dt.date().isoformat()
+            g = grouped.setdefault(day, {"temps": [], "rhs": [], "rain": 0.0})
+            temp, rh = instant.get("air_temperature"), instant.get("relative_humidity")
+            if temp is not None: g["temps"].append(float(temp))
+            if rh is not None: g["rhs"].append(float(rh))
+            precip = ((data.get("next_1_hours") or {}).get("details") or {}).get("precipitation_amount")
+            if precip is not None: g["rain"] += max(0.0, float(precip))
+        except (KeyError, TypeError, ValueError): continue
+    days = []
+    for day, g in sorted(grouped.items())[:9]:
+        if not g["temps"]: continue
+        d = date.fromisoformat(day); tmin, tmax = min(g["temps"]), max(g["temps"])
+        days.append(dict(date=day, rain=round(g["rain"], 2), prob=100 if g["rain"] >= 1 else 0,
+                         et0=round(hargreaves_et0(lat, d, tmin, tmax), 2), tmax=tmax,
+                         tmean=round(sum(g["temps"]) / len(g["temps"]), 1),
+                         rh=round(sum(g["rhs"]) / len(g["rhs"]), 1) if g["rhs"] else None))
+    if len(days) < 3: raise Upstream("MET Norway forecast has insufficient daily data")
+    return days
 
 def geocode(place):
     def make():
-        r = fetch_json("https://geocoding-api.open-meteo.com/v1/search", {"name": place, "count": 1})
-        if not r.get("results"): return None
-        x = r["results"][0]
-        return x["latitude"], x["longitude"], f'{x["name"]}, {x.get("admin1", "")}'
-    return cached(("geo", place.lower()), 86400, make)
+        try:
+            r = fetch_json("https://geocoding-api.open-meteo.com/v1/search", {"name": place, "count": 1})
+            if r.get("results"):
+                x = r["results"][0]
+                return x["latitude"], x["longitude"], f'{x["name"]}, {x.get("admin1", "")}'
+            return None
+        except Upstream as primary_error:
+            app.logger.warning("Open-Meteo geocoding unavailable; trying Nominatim: %s", primary_error)
+            try:
+                r = requests.get("https://nominatim.openstreetmap.org/search",
+                    params={"q": place, "format": "jsonv2", "limit": 1},
+                    headers={"User-Agent": "AgriRove/1.0 (https://github.com/akashrajbj2026/Agri-rover)"}, timeout=15)
+                r.raise_for_status()
+                results = r.json()
+                if not results: return None
+                x = results[0]
+                return float(x["lat"]), float(x["lon"]), x.get("display_name", place)
+            except (requests.RequestException, ValueError, KeyError, TypeError) as fallback_error:
+                raise Upstream(f"Open-Meteo geocoding: {primary_error}; Nominatim fallback: {type(fallback_error).__name__}")
+    return cached("geo:" + place.lower(), 86400, make)
 
 def day_rh(hourly, i):
     """Average relative humidity (%) of day i from the 24 hourly values; None if the API did not send them."""
@@ -171,17 +252,25 @@ def rain_monthly(lat, lon):
 
 def forecast(lat, lon):
     def make():
-        r = fetch_json("https://api.open-meteo.com/v1/forecast", {
-            "latitude": lat, "longitude": lon, "forecast_days": 10, "timezone": "auto",
-            "daily": "precipitation_sum,precipitation_probability_max,et0_fao_evapotranspiration,temperature_2m_max,temperature_2m_mean",
-            "hourly": "relative_humidity_2m"})
-        try: hr, r = (r.get("hourly") or {}).get("relative_humidity_2m") or [], r["daily"]
-        except KeyError: raise Upstream("unexpected reply")
-        return [dict(date=r["time"][i], rain=r["precipitation_sum"][i] or 0,
-                     prob=r["precipitation_probability_max"][i] or 0,
-                     et0=r["et0_fao_evapotranspiration"][i] or 0,
-                     tmax=r["temperature_2m_max"][i], tmean=r["temperature_2m_mean"][i] or 0, rh=day_rh(hr, i)) for i in range(len(r["time"]))]
-    return cached(("fc", round(lat, 2), round(lon, 2)), 1800, make)    # forecast reused for 30 min
+        try:
+            r = fetch_json("https://api.open-meteo.com/v1/forecast", {
+                "latitude": lat, "longitude": lon, "forecast_days": 10, "timezone": "auto",
+                "daily": "precipitation_sum,precipitation_probability_max,et0_fao_evapotranspiration,temperature_2m_max,temperature_2m_mean",
+                "hourly": "relative_humidity_2m"})
+            try: hr, daily = (r.get("hourly") or {}).get("relative_humidity_2m") or [], r["daily"]
+            except KeyError: raise Upstream("Open-Meteo returned an unexpected reply")
+            return [dict(date=daily["time"][i], rain=daily["precipitation_sum"][i] or 0,
+                         prob=daily["precipitation_probability_max"][i] or 0,
+                         et0=daily["et0_fao_evapotranspiration"][i] or 0,
+                         tmax=daily["temperature_2m_max"][i], tmean=daily["temperature_2m_mean"][i] or 0,
+                         rh=day_rh(hr, i), provider="Open-Meteo") for i in range(len(daily["time"]))]
+        except Upstream as primary_error:
+            app.logger.warning("Open-Meteo unavailable; trying MET Norway: %s", primary_error)
+            try:
+                return [dict(d, provider="MET Norway (ET0 estimated)") for d in met_norway_forecast(lat, lon)]
+            except (Upstream, requests.RequestException) as fallback_error:
+                raise Upstream(f"Open-Meteo: {primary_error}; MET Norway fallback: {fallback_error}")
+    return cached(f"fc:{round(lat, 2)}:{round(lon, 2)}", 1800, make)
 
 # ---------- optional ML model (train with train_model.py) ----------
 try:
